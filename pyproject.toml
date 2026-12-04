@@ -7,18 +7,24 @@ name = "kpi-report-generator"
 version = "0.1.0"
 description = "Generate validated Markdown KPI reports from CSV data."
 readme = "README.md"
-requires-python = ">=3.10"
+# 3.11 is the floor because KPI definitions are read with tomllib, which entered the
+# standard library in 3.11. A 3.10 floor would mean a third-party TOML dependency,
+# and keeping the project dependency-free is worth more than one old minor version.
+requires-python = ">=3.11"
 license = {file = "LICENSE"}
 authors = [{name = "Bastien"}]
 classifiers = [
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3 :: Only",
-  "Programming Language :: Python :: 3.10",
   "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
 ]
 
 [project.scripts]
 kpi-report = "kpi_report_generator.cli:main"
+
+[tool.setuptools.package-data]
+kpi_report_generator = ["kpis.toml"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]

@@ -1,0 +1,39 @@
+# KPI definitions.
+#
+# Each [[kpi]] block declares one row of the report table. Pass a different file with
+# --kpis to change the report without changing any code.
+#
+#   key      a lower-case identifier; later formulas can refer to it
+#   name     what appears in the report, as plain text
+#   formula  arithmetic over `revenue`, `cost` and any key defined above this block,
+#            using + - * / and numbers only
+#   format   currency, percent or number -- this also fixes the decimal places
+#   target   optional; carried through but not yet shown in the report
+#
+# Order matters: a formula may only name a KPI defined above it, which is what makes
+# a circular definition impossible to write.
+
+[[kpi]]
+key = "revenue_total"
+name = "Revenue"
+formula = "revenue"
+format = "currency"
+
+[[kpi]]
+key = "cost_total"
+name = "Cost"
+formula = "cost"
+format = "currency"
+
+[[kpi]]
+key = "profit"
+name = "Profit"
+formula = "revenue - cost"
+format = "currency"
+
+[[kpi]]
+key = "profit_margin"
+name = "Profit margin"
+formula = "profit / revenue * 100"
+format = "percent"
+target = 35.0
