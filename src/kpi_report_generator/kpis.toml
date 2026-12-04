@@ -1,14 +1,25 @@
 # KPI definitions.
 #
-# Each [[kpi]] block declares one row of the report table. Pass a different file with
-# --kpis to change the report without changing any code.
+# Each [[kpi]] block declares one KPI. Pass a different file with --kpis to change the
+# report without changing any code.
 #
 #   key      a lower-case identifier; later formulas can refer to it
 #   name     what appears in the report, as plain text
 #   formula  arithmetic over `revenue`, `cost` and any key defined above this block,
 #            using + - * / and numbers only
-#   format   currency, percent or number -- this also fixes the decimal places
-#   target   optional; carried through but not yet shown in the report
+#   format   currency, percent or number -- this fixes the decimal places, and decides
+#            whether a month-over-month move reads as a percentage or as percentage
+#            points
+#   target   optional; the report grades the TOTAL against it -- Green when met, Amber
+#            when missed by up to 10% of the target, Red beyond that. Periods are not
+#            graded individually.
+#   goal     optional; "higher" (the default) or "lower", saying which direction
+#            counts as good. Revenue wants to be high, cost wants to be low, and a
+#            target cannot be graded without knowing which.
+#
+# Every formula is evaluated twice: once with `revenue` and `cost` as the totals across
+# all periods, and once per period with that period's own figures. So one declaration
+# fills a row of the totals table and a column of the by-period table.
 #
 # Order matters: a formula may only name a KPI defined above it, which is what makes
 # a circular definition impossible to write.
@@ -37,3 +48,4 @@ name = "Profit margin"
 formula = "profit / revenue * 100"
 format = "percent"
 target = 35.0
+goal = "higher"
