@@ -10,7 +10,15 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Sequence
 
-from .metrics import KpiConfigError, evaluate_kpis, load_kpi_definitions
+from .metrics import (
+    KpiConfigError,
+    KpiDefinition,
+    KpiResult,
+    evaluate_kpis,
+    format_change,
+    load_kpi_definitions,
+    target_status,
+)
 
 # ---------------------------------------------------------------------------
 # Validation rules and fixed content
@@ -188,6 +196,109 @@ def write_starter_csv(path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Building the report
+# ---------------------------------------------------------------------------
+
+
+def build_report(title: str, records: list[Record], definitions: list[KpiDefinition]) -> str:
+    """Assemble the report: the totals, then each period, then the two comparisons.
+
+    The totals table is first and unchanged. Everything the period makes possible sits
+    below it, so a reader who only wants the headline figures still finds them where
+    they have always been.
+    """
+    totals = evaluate_kpis(definitions, _sum_amounts(records))
+    per_period = [
+        (
+            record.month,
+            evaluate_kpis(definitions, {"revenue": record.revenue, "cost": record.cost}),
+        )
+        for record in records
+    ]
+
+    lines = [
+        f"# {title}",
+        "",
+        f"Source rows: {len(records)}",
+        "",
+        "| KPI | Value |",
+        "| --- | ---: |",
+        *(f"| {result.definition.name} | {result.formatted} |" for result in totals),
+    ]
+    lines += _period_table(definitions, per_period)
+    lines += _change_table(definitions, per_period)
+    lines += _target_table(totals)
+    lines.append("")
+    return "\n".join(lines)
+
+
+def _sum_amounts(records: list[Record]) -> dict[str, Decimal]:
+    return {
+        "revenue": sum((record.revenue for record in records), Decimal()),
+        "cost": sum((record.cost for record in records), Decimal()),
+    }
+
+
+def _kpi_header(definitions: list[KpiDefinition], first_column: str) -> list[str]:
+    """A header whose columns are whatever KPIs the definition file declares."""
+    names = " | ".join(definition.name for definition in definitions)
+    rule = " | ".join("---:" for _ in definitions)
+    return [f"| {first_column} | {names} |", f"| --- | {rule} |"]
+
+
+def _period_table(
+    definitions: list[KpiDefinition], per_period: list[tuple[str, list[KpiResult]]]
+) -> list[str]:
+    """Every KPI evaluated against one period's own revenue and cost."""
+    lines = ["", "## By period", ""]
+    lines += _kpi_header(definitions, "Period")
+    for month, results in per_period:
+        values = " | ".join(result.formatted for result in results)
+        lines.append(f"| {month} | {values} |")
+    return lines
+
+
+def _change_table(
+    definitions: list[KpiDefinition], per_period: list[tuple[str, list[KpiResult]]]
+) -> list[str]:
+    """Movement from each period to the next, omitted when there is nothing to compare."""
+    if len(per_period) < 2:
+        return []
+    lines = ["", "## Month over month", ""]
+    lines += _kpi_header(definitions, "Period")
+    for (_, previous), (month, current) in zip(per_period, per_period[1:]):
+        changes = " | ".join(
+            format_change(later.definition, later.value, earlier.value)
+            for later, earlier in zip(current, previous)
+        )
+        lines.append(f"| {month} | {changes} |")
+    return lines
+
+
+def _target_table(totals: list[KpiResult]) -> list[str]:
+    """Variance and status for the KPIs that declare a target, omitted when none do."""
+    graded = [result for result in totals if result.definition.target is not None]
+    if not graded:
+        return []
+    lines = [
+        "",
+        "## Against target",
+        "",
+        "| KPI | Value | Target | Variance | Status |",
+        "| --- | ---: | ---: | ---: | --- |",
+    ]
+    for result in graded:
+        definition = result.definition
+        variance = definition.format_difference(result.value - definition.target)
+        lines.append(
+            f"| {definition.name} | {result.formatted} "
+            f"| {definition.format(definition.target)} | {variance} "
+            f"| {target_status(definition, result.value)} |"
+        )
+    return lines
+
+
+# ---------------------------------------------------------------------------
 # Command-line entry point
 # ---------------------------------------------------------------------------
 
@@ -251,28 +362,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"error: {error}", file=sys.stderr)
         return 2
 
-    base_values = {
-        "revenue": sum((record.revenue for record in records), Decimal()),
-        "cost": sum((record.cost for record in records), Decimal()),
-    }
     try:
-        results = evaluate_kpis(definitions, base_values)
+        report = build_report(args.title, records, definitions)
     except KpiConfigError as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
-
-    report = "\n".join(
-        [
-            f"# {args.title}",
-            "",
-            f"Source rows: {len(records)}",
-            "",
-            "| KPI | Value |",
-            "| --- | ---: |",
-            *(f"| {result.definition.name} | {result.formatted} |" for result in results),
-            "",
-        ]
-    )
     try:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(report, encoding="utf-8")

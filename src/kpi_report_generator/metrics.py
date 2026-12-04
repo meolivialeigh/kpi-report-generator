@@ -51,6 +51,16 @@ NAME_FORBIDDEN_CHARACTERS = frozenset("|<>[]()!*_`~\\\r\n\t")
 #: the ones the hard-coded KPIs used, so the report does not move.
 FORMAT_DECIMALS = {"currency": 2, "percent": 1, "number": 2}
 
+#: Which direction counts as good. Revenue wants to be high and cost wants to be low,
+#: and without knowing which, a target cannot be graded at all.
+GOALS = ("higher", "lower")
+DEFAULT_GOAL = "higher"
+
+#: How far short of target still counts as Amber rather than Red. This is a reporting
+#: convention, not a measurement -- it is here so the rule is written down in one place
+#: rather than implied by the colours.
+AMBER_BAND = Decimal("0.10")
+
 
 class KpiConfigError(ValueError):
     """Raised when a KPI definition file cannot be used as written."""
@@ -166,6 +176,7 @@ class KpiDefinition:
     formula: str
     value_format: str
     target: Decimal | None
+    goal: str
     expression: ast.Expression
 
     def format(self, value: Decimal) -> str:
@@ -176,6 +187,23 @@ class KpiDefinition:
         if self.value_format == "percent":
             return f"{value:.{decimals}f}%"
         return f"{value:,.{decimals}f}"
+
+    def format_difference(self, difference: Decimal) -> str:
+        """Render a difference, always signed, so a column of them reads as movement.
+
+        A percentage KPI differs in percentage POINTS, which is why this is not just
+        ``format`` with a sign: a margin moving 38.6% to 40.0% rose 1.4 points, and
+        writing that as a percentage invites the reader to confuse the two.
+        """
+        decimals = FORMAT_DECIMALS[self.value_format]
+        size = abs(difference)
+        if self.value_format == "currency":
+            body = f"${size:,.{decimals}f}"
+        elif self.value_format == "percent":
+            body = f"{size:.{decimals}f} pp"
+        else:
+            body = f"{size:,.{decimals}f}"
+        return f"{'-' if difference < 0 else '+'}{body}"
 
 
 @dataclass(frozen=True)
@@ -268,18 +296,25 @@ def _build_definition(entry: object, position: int, available: set[str]) -> KpiD
     if not isinstance(formula, str) or not formula.strip():
         raise KpiConfigError(f"kpi {key!r}: formula must be a non-empty string")
 
+    goal = entry.get("goal", DEFAULT_GOAL)
+    if goal not in GOALS:
+        raise KpiConfigError(
+            f"kpi {key!r}: goal must be {' or '.join(repr(g) for g in GOALS)}, not {goal!r}"
+        )
+
     return KpiDefinition(
         key=key,
         name=name,
         formula=formula,
         value_format=value_format,
         target=_parse_target(entry.get("target"), key),
+        goal=goal,
         expression=parse_formula(formula, key, available),
     )
 
 
 def _parse_target(value: object, key: str) -> Decimal | None:
-    """A target is carried on the definition but not yet rendered; that is Improvement 3."""
+    """The figure the KPI is graded against, read in the direction its ``goal`` names."""
     if value is None:
         return None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -308,3 +343,40 @@ def evaluate_kpis(
         scope[definition.key] = value
         results.append(KpiResult(definition=definition, value=value))
     return results
+
+
+# ---------------------------------------------------------------------------
+# Comparing one period with the next, and a value with its target
+# ---------------------------------------------------------------------------
+
+
+def format_change(definition: KpiDefinition, current: Decimal, previous: Decimal) -> str:
+    """Render the move from one period to the next, in the unit that KPI changes in.
+
+    A currency or plain number moves by a percentage. A KPI that is already a
+    percentage moves by percentage points, which ``format_difference`` renders.
+    """
+    if definition.value_format == "percent":
+        return definition.format_difference(current - previous)
+    if previous == 0:
+        # Growth from nothing has no percentage: 0 to 500 is not an increase of any
+        # proportion. Saying so is better than printing a figure nobody can act on.
+        return "n/a"
+    change = (current - previous) / previous * Decimal(100)
+    return f"{'-' if change < 0 else '+'}{abs(change):.1f}%"
+
+
+def target_status(definition: KpiDefinition, value: Decimal) -> str | None:
+    """Grade a value against its target, or return None when none was declared.
+
+    Green means the target is met in the direction the KPI's ``goal`` names. Amber
+    means it is missed by no more than ``AMBER_BAND`` of the target. Red is everything
+    further away.
+    """
+    target = definition.target
+    if target is None:
+        return None
+    met = value >= target if definition.goal == "higher" else value <= target
+    if met:
+        return "Green"
+    return "Amber" if abs(value - target) <= abs(target) * AMBER_BAND else "Red"
