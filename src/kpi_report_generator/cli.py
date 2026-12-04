@@ -10,6 +10,8 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Sequence
 
+from .metrics import KpiConfigError, evaluate_kpis, load_kpi_definitions
+
 # ---------------------------------------------------------------------------
 # Validation rules and fixed content
 # ---------------------------------------------------------------------------
@@ -201,6 +203,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         metavar="PATH",
         help="Write a starter CSV to PATH and exit without generating a report",
     )
+    parser.add_argument(
+        "--kpis",
+        type=Path,
+        metavar="PATH",
+        help="TOML file of KPI definitions (default: the bundled kpis.toml)",
+    )
     args = parser.parse_args(argv)
 
     if args.init is not None:
@@ -230,20 +238,29 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("error: title must not contain control characters", file=sys.stderr)
         return 2
 
+    # The definitions are read before the CSV so a broken KPI file fails immediately
+    # rather than after the input has been parsed.
     try:
         validate_title(args.title)
+        definitions = load_kpi_definitions(args.kpis)
         records = load_records(args.input)
     except UnicodeDecodeError:
         print("error: invalid UTF-8 input", file=sys.stderr)
         return 2
-    except (OSError, ValidationError) as error:
+    except (OSError, ValidationError, KpiConfigError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
 
-    revenue = sum((record.revenue for record in records), Decimal())
-    cost = sum((record.cost for record in records), Decimal())
-    profit = revenue - cost
-    margin = profit / revenue * Decimal("100") if revenue else Decimal()
+    base_values = {
+        "revenue": sum((record.revenue for record in records), Decimal()),
+        "cost": sum((record.cost for record in records), Decimal()),
+    }
+    try:
+        results = evaluate_kpis(definitions, base_values)
+    except KpiConfigError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+
     report = "\n".join(
         [
             f"# {args.title}",
@@ -252,10 +269,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "",
             "| KPI | Value |",
             "| --- | ---: |",
-            f"| Revenue | ${revenue:,.2f} |",
-            f"| Cost | ${cost:,.2f} |",
-            f"| Profit | ${profit:,.2f} |",
-            f"| Profit margin | {margin:.1f}% |",
+            *(f"| {result.definition.name} | {result.formatted} |" for result in results),
             "",
         ]
     )
